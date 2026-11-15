@@ -224,6 +224,24 @@ table.pt{border-collapse:collapse;font-size:12px;min-width:100%}
 .add-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 .add-grid label{font-size:11px;color:var(--ink2);font-weight:700;display:block;margin-bottom:3px}
 .add-grid input{width:100%}
+
+.as-card{border-left:4px solid var(--as,var(--accent))}
+.as-head{font-size:18px;font-weight:800;line-height:1.3;color:var(--as,var(--ink))}
+.as-sub{font-size:13px;color:var(--ink2);margin:3px 0 10px;line-height:1.5}
+.as-urgent{background:var(--crisis);color:#fff;border-radius:12px;padding:11px 12px;margin-bottom:12px;font-size:13px;line-height:1.6;font-weight:600}
+.as-urgent b{font-size:14px}
+.as-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--sunken);margin:4px 0 4px}
+.as-bar span{display:block;height:100%}
+.as-legend{font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.6}
+.as-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin:0 4px 0 8px;vertical-align:baseline}
+ul.as-list{list-style:none;margin:0 0 4px}
+ul.as-list li{position:relative;padding:5px 0 5px 16px;font-size:13px;line-height:1.55}
+ul.as-list li::before{content:'';position:absolute;left:3px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--as,var(--accent))}
+ul.as-list.find li::before{background:var(--base)}
+details.as-more{border-top:1px solid var(--hair);margin-top:8px}
+details.as-more summary{padding:10px 0 4px;font-weight:700;font-size:13px;color:var(--accent);cursor:pointer;list-style:none}
+details.as-more summary::-webkit-details-marker{display:none}
+.as-disc{font-size:11px;color:var(--muted);line-height:1.6;margin-top:10px}
 </style>
 </head>
 <body>
@@ -677,6 +695,149 @@ function memberStatsRecs(m){
   if (ui.statsSlot!=='all') recs = recs.filter(r=>r.timeTag===ui.statsSlot);
   return recs.sort((a,b)=>a.ts-b.ts);
 }
+
+/* ---------- 血壓評估與建議(依記錄自動產生,規則透明) ---------- */
+const AM_TAGS = ['早上起床','早餐前','早餐後'], PM_TAGS = ['晚餐前','晚餐後','睡前'];
+function asAvg(a,k){ return a.length ? a.reduce((s,r)=>s+r[k],0)/a.length : null; }
+function asSD(vals){ if (vals.length<2) return 0; const m = vals.reduce((a,b)=>a+b,0)/vals.length; return Math.sqrt(vals.reduce((a,b)=>a+(b-m)*(b-m),0)/(vals.length-1)); }
+function asCat(r){
+  if (r.sbp>=180 || r.dbp>=120) return 4;
+  if (r.sbp>=140 || r.dbp>=90) return 3;
+  if (r.sbp>=130 || r.dbp>=80) return 2;
+  if (r.sbp>=120) return 1;
+  return 0;
+}
+function bpAssess(m){
+  const DAY = 86400000, now = Date.now();
+  const d0 = new Date(); d0.setHours(0,0,0,0);
+  const all = activeRecords().filter(r=>r.memberId===m.id && r.ts<d0.getTime()+DAY).sort((a,b)=>a.ts-b.ts);
+  const since = n => d0.getTime() - (n-1)*DAY;   // 含今天往前共 n 天
+  const r7 = all.filter(r=>r.ts>=since(7)), r14 = all.filter(r=>r.ts>=since(14)), r30 = all.filter(r=>r.ts>=since(30));
+  const prev14 = all.filter(r=>r.ts>=since(28) && r.ts<since(14));
+  const o = {level:'nodata', color:'var(--muted)', head:'', sub:'', urgent:null, find:[], adv:[], more:[], bar:null, n30:r30.length};
+  const days7 = new Set(r7.map(r=>new Date(r.ts).toDateString())).size;
+  const mTip = '量測方式用「722 原則」:連續 7 天、早晚各量 2 次、每次連量 2 遍(間隔 1 分鐘)再取平均;有心律不整者每次量 3 遍。居家血壓比診間血壓更能反映平常的狀況。';
+  if (r30.length < 3){
+    o.head = '記錄還不夠,先累積一週'; o.sub = '近 30 天只有 ' + r30.length + ' 筆,至少需要 3 筆才能評估;要看得準,建議累積 7 天以上。';
+    o.adv.push(mTip);
+    return o;
+  }
+  const last = all[all.length-1];
+  if (last && now - last.ts < 2*DAY && (last.sbp>=180 || last.dbp>=120)){
+    o.urgent = `<b>最近一次 ${last.sbp}/${last.dbp},已到危險範圍</b><br>請先坐下休息 5 分鐘再量一次。若仍在 180/120 以上,而且有胸痛、呼吸困難、劇烈頭痛、視力模糊、說話不清或單側無力,<b>請立刻撥 119</b>。沒有症狀也請當天聯絡醫師。`;
+  }
+  const base = r7.length >= 6 ? r7 : r30, baseLabel = r7.length >= 6 ? '近 7 天' : '近 30 天';
+  const as = Math.round(asAvg(base,'sbp')), ad = Math.round(asAvg(base,'dbp'));
+  let lv;
+  if (as < 100 || ad < 60) lv = 'low';
+  else if (as < 120 && ad < 80) lv = 'good';
+  else if (as < 130 && ad < 80) lv = 'elev';
+  else if (as < 140 && ad < 90) lv = 'high1';
+  else lv = 'high2';
+  const severe = as>=160 || ad>=100;
+  const T = {
+    good: ['var(--ok)','血壓控制良好','平均低於 120/80,在理想範圍內。'],
+    elev: ['var(--ok)','血壓稍高(正常高值)','還沒到高血壓標準,但已接近,值得從生活習慣開始留意。'],
+    high1:['var(--warn)','已達高血壓標準(居家 ≥130/80)','依台灣 2022 高血壓治療指引,居家血壓平均 ≥130/80 即屬高血壓範圍;多數成人的控制目標是 < 130/80。'],
+    high2:['var(--bad)', severe ? '血壓明顯偏高,建議盡快就醫' : '血壓明顯偏高,建議近期就醫','平均已在 140/90 以上。'],
+    low:  ['var(--dbp)','血壓偏低','平均低於 100/60;沒有不舒服的話,通常不需要處理。']
+  }[lv];
+  o.level = lv; o.color = T[0]; o.head = T[1];
+  o.sub = `${baseLabel}平均 <b style="color:var(--ink)">${as}/${ad}</b>(${base.length} 筆)。` + T[2];
+
+  // 分布(近 30 天)
+  const cnt = [0,0,0,0,0]; r30.forEach(r=>cnt[asCat(r)]++);
+  const cols = ['var(--ok)','#cdbf3e','var(--warn)','var(--bad)','var(--crisis)'], names = ['正常','稍高','1 期','2 期','危象'];
+  o.bar = `<div class="as-bar">${cnt.map((c,i)=>c?`<span style="width:${c/r30.length*100}%;background:${cols[i]}"></span>`:'').join('')}</div>
+    <div class="as-legend">近 30 天 ${r30.length} 筆:${cnt.map((c,i)=>c?`<i style="background:${cols[i]}"></i>${names[i]} ${Math.round(c/r30.length*100)}%`:'').join('')}</div>`;
+  const hiPct = Math.round((cnt[2]+cnt[3]+cnt[4])/r30.length*100);
+  if (hiPct>=1) o.find.push(`近 30 天有 <b>${hiPct}%</b> 的量測達 130/80 以上(1 期或更高)。`);
+  if (cnt[4]) o.find.push(`近 30 天有 <b>${cnt[4]} 次</b>量到 180/120 以上的危險值。`);
+
+  // 趨勢(近 2 週 vs 前 2 週)
+  if (r14.length>=4 && prev14.length>=4){
+    const diff = Math.round(asAvg(r14,'sbp') - asAvg(prev14,'sbp'));
+    if (diff>=5) { o.find.push(`近 2 週收縮壓平均比前 2 週<b style="color:var(--bad)">上升 ${diff}</b>(${Math.round(asAvg(prev14,'sbp'))} → ${Math.round(asAvg(r14,'sbp'))})。`); o.up = true; }
+    else if (diff<=-5) o.find.push(`近 2 週收縮壓平均比前 2 週<b style="color:var(--ok)">下降 ${-diff}</b>(${Math.round(asAvg(prev14,'sbp'))} → ${Math.round(asAvg(r14,'sbp'))}),往好的方向走。`);
+    else o.find.push(`近 2 週與前 2 週的平均相近(差 ${Math.abs(diff)}),狀況穩定。`);
+  }
+  // 早晚
+  const pool = r14.length>=8 ? r14 : r30;
+  const am = pool.filter(r=>AM_TAGS.includes(r.timeTag)), pm = pool.filter(r=>PM_TAGS.includes(r.timeTag));
+  let amFlag = false, pmFlag = false;
+  if (am.length>=3 && pm.length>=3){
+    const a1 = Math.round(asAvg(am,'sbp')), a2 = Math.round(asAvg(am,'dbp')), p1 = Math.round(asAvg(pm,'sbp')), p2 = Math.round(asAvg(pm,'dbp'));
+    o.find.push(`早上平均 <b>${a1}/${a2}</b>,晚上平均 <b>${p1}/${p2}</b>。`);
+    if (a1-p1>=10){ amFlag = true; o.find.push('早上比晚上高 10 以上,屬於「晨間血壓偏高」的型態。'); }
+    else if (p1-a1>=10){ pmFlag = true; o.find.push('晚上比早上高 10 以上,屬於「晚間血壓偏高」的型態。'); }
+  }
+  // 波動
+  if (r30.length>=8){
+    const sd = asSD(r30.map(r=>r.sbp));
+    if (sd>=15){ o.find.push(`收縮壓波動較大(標準差 ${Math.round(sd)}),不同次之間落差明顯。`); o.var = true; }
+  }
+  // 脈壓
+  const pp = Math.round(asAvg(base.map(r=>({v:r.sbp-r.dbp})),'v'));
+  if (pp>=60) o.find.push(`脈壓(收縮壓減舒張壓)平均 ${pp},偏大${m.age!=null&&m.age>=60?';年長者較常見':''},可在回診時提出。`);
+  // 脈搏
+  const pul = base.filter(r=>r.pulse!=null);
+  if (pul.length>=3){
+    const pa = Math.round(asAvg(pul,'pulse'));
+    if (pa>100) o.find.push(`量測時的脈搏平均 ${pa},偏快(若是剛運動或緊張後量的,會比平常高)。`);
+    else if (pa<50) o.find.push(`量測時的脈搏平均 ${pa},偏慢;若有頭暈、無力請就醫評估。`);
+  }
+  // 低血壓讀數
+  const lowN = r30.filter(r=>r.sbp<90 || r.dbp<60).length;
+  if (lowN && lv!=='low') o.find.push(`近 30 天有 ${lowN} 次低於 90/60。`);
+  // 量測品質
+  const q = `近 7 天有 ${days7} 天有記錄、共 ${r7.length} 筆`;
+  const needMore = lv==='elev' || lv==='high1' || lv==='high2';
+  const thin = needMore && (days7<5 || r7.length<12);
+  o.find.push(q + (thin ? ',<b>偏少</b>,評估的準確度有限。' : (needMore ? ',量測充足。' : '。')));
+
+  // 建議(依序,最重要的在前)
+  if (lv==='high2') o.adv.push(severe ? '建議<b>盡快就醫</b>(數日內),把這個頁面的截圖或近 7 天平均帶給醫師。' : '建議在 <b>1–2 週內就醫評估</b>,把這個頁面的截圖或近 7 天平均帶給醫師。');
+  if (lv==='high1') o.adv.push('若還沒被診斷或治療,建議安排回診,拿居家平均給醫師判斷;已在治療的話,居家目標是 < 130/80,可與醫師討論是否需要調整。');
+  if (lv==='high1' || lv==='high2') o.adv.push('已在服藥者請<b>不要自行加減或停藥</b>,藥量與服藥時間都依醫師指示。');
+  if (lv==='elev') o.adv.push('目前以生活調整為主,2–4 週後再看平均;每週至少量 3 天、固定時段。');
+  if (lv==='good') o.adv.push('維持現在的習慣即可。每週量 2–3 天、固定同一時段,不必天天量。');
+  if (lv==='low') o.adv.push('起身、站立時動作放慢,適量補水。若常有頭暈、眼前發黑或跌倒,或正在服降壓藥,請告訴醫師。');
+  if (amFlag) o.adv.push('晨間偏高:起床 1 小時內、吃藥和吃早餐前量一次,把數字給醫師看;有服藥者,服藥時間是否調整由醫師決定。');
+  if (pmFlag) o.adv.push('晚間偏高:留意晚餐的鹹度、酒精和咖啡因,睡前 1–2 小時讓自己放鬆,少看刺激的內容。');
+  if (o.var) o.adv.push('波動大:每次固定時段、坐姿、手臂與心臟同高;也留意睡眠不足、壓力與當天吃得鹹不鹹。');
+  if (o.up) o.adv.push('近期往上走:回想最近 2 週是否吃得比較鹹、睡得少、壓力大,或有漏藥、換季。');
+  if (thin) o.adv.push(mTip);
+  const ea = elderlyNote(m.age); if (ea) o.adv.push(ea);
+
+  // 生活型態(收合)
+  const steps = memberSteps(m.id).slice(-7);
+  const stAvg = steps.length>=3 ? Math.round(steps.reduce((a,x)=>a+x.n,0)/steps.length) : null;
+  if (stAvg!=null) o.more.push(stAvg>=8000 ? `近 7 天平均 ${stAvg.toLocaleString()} 步,活動量很好,繼續維持。` : stAvg>=6000 ? `近 7 天平均 ${stAvg.toLocaleString()} 步,可以慢慢往 8,000 步靠近。` : `近 7 天平均 ${stAvg.toLocaleString()} 步,偏少;每天多走 1,000 步開始,比一次衝很多容易持續。`);
+  o.more.push('<b>少鹽</b>:少吃加工食品、湯麵的湯、醃漬品和重口味外食;世界衛生組織建議成人每日食鹽少於 5 公克(約 1 茶匙)。');
+  o.more.push('<b>飲食</b>:DASH 飲食 — 多蔬菜水果、全穀、豆類和堅果,少紅肉與含糖飲料。');
+  o.more.push('<b>運動</b>:每週累積 150 分鐘中等強度運動(快走、騎車),分 5 天進行。');
+  o.more.push('<b>體重</b>:若體重偏重,減掉約 5% 就能明顯降低血壓。');
+  o.more.push('<b>酒、菸、咖啡因</b>:限酒、不抽菸;咖啡因過量也會讓血壓暫時上升。');
+  o.more.push('<b>睡眠</b>:睡足 7 小時;若打鼾明顯、睡到一半常被憋醒,請醫師評估睡眠呼吸中止症,它會讓血壓偏高。');
+  o.more.push('<b>量測小抄</b>:量前坐 5 分鐘、背靠椅、雙腳平放;袖帶與心臟同高;量前 30 分鐘內不運動、不抽菸、不喝咖啡;量的時候不說話。');
+  o.more.push('<b>隨時就醫(撥 119)</b>:出現胸痛、呼吸困難、突然說話不清、單側無力或臉歪、劇烈頭痛、視力突然改變時,不論血壓幾度都不要等。');
+  return o;
+}
+function bpAssessCard(m){
+  const o = bpAssess(m);
+  const li = a => a.map(x=>`<li>${x}</li>`).join('');
+  return `<div class="card as-card" style="--as:${o.color}">
+    <h2>🩺 血壓評估・${escapeHtml(m.name)}</h2>
+    ${o.urgent ? `<div class="as-urgent">${o.urgent}</div>` : ''}
+    <div class="as-head">${o.head}</div>
+    <div class="as-sub">${o.sub}</div>
+    ${o.bar || ''}
+    ${o.find.length ? `<div class="section-label" style="margin-top:10px">觀察到的情況</div><ul class="as-list find">${li(o.find)}</ul>` : ''}
+    ${o.adv.length ? `<div class="section-label" style="margin-top:8px">建議</div><ul class="as-list">${li(o.adv)}</ul>` : ''}
+    ${o.more.length ? `<details class="as-more"><summary>生活型態與量測小抄 ›</summary><ul class="as-list">${li(o.more)}</ul></details>` : ''}
+    <div class="as-disc">這是依你輸入的記錄、參考台灣 2022 高血壓治療指引與衛福部/AHA 分級自動產生的一般性衛教,<b>不是診斷</b>。治療與用藥請以醫師為準;不舒服時不用等數字。</div>
+  </div>`;
+}
 function renderStats(){
   if (!activeMembers().length) return `<div class="empty">請先新增成員</div>`;
   const slots = allSlots();
@@ -692,8 +853,9 @@ function renderStats(){
       return `<div class="card"><h2>${dot}${escapeHtml(m.name)}${memberDemoText(m)}</h2><div class="empty">尚無血壓記錄</div>${stepsBlock(m)}</div>`;
     }
     const recs = memberStatsRecs(m);
+    const ASM = bpAssessCard(m);
     if (!recs.length){
-      return `<div class="card"><h2>${dot}${escapeHtml(m.name)}${memberDemoText(m)}・${escapeHtml(ui.statsSlot)}</h2><div class="empty">這個時段還沒有記錄</div></div>`;
+      return ASM + `<div class="card"><h2>${dot}${escapeHtml(m.name)}${memberDemoText(m)}・${escapeHtml(ui.statsSlot)}</h2><div class="empty">這個時段還沒有記錄</div></div>`;
     }
     const sbps = recs.map(r=>r.sbp), dbps = recs.map(r=>r.dbp);
     const avg = arr => Math.round(arr.reduce((a,b)=>a+b,0)/arr.length);
@@ -717,7 +879,7 @@ function renderStats(){
         ${rows}
         <div class="slot-note">趨勢:每個時段的記錄前半 vs 後半,收縮壓平均差 3 以上顯示 ↑/↓,需至少 4 筆。</div>`;
     }
-    return `<div class="card">
+    return ASM + `<div class="card">
       <h2>${dot}${escapeHtml(m.name)}${memberDemoText(m)}${slotLabel}(${recs.length} 筆)</h2>
       <div class="stat-grid">
         <div class="stat"><div class="n">${last.sbp}/${last.dbp}</div><div class="l">最近一次</div></div>
@@ -1812,7 +1974,7 @@ document.getElementById('hkFile').addEventListener('change', async (e)=>{
 
 
 /* ---------- 版本檢查(回到 App 時自動偵測新版) ---------- */
-const BUILD = '20261027a';
+const BUILD = '20261115a';
 async function hardReload(){
   try {
     const regs = await navigator.serviceWorker.getRegistrations();
