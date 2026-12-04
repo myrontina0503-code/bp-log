@@ -328,7 +328,8 @@ async function loadSyncCfg(){ syncCfg = (await idbGet('sync')) || null; }
 async function saveSyncCfg(){ await idbSet('sync', syncCfg); }
 
 /* ---------- 寫入 Apple 健康(透過 iPhone 捷徑,每台手機各自設定,不跨裝置同步) ---------- */
-let hkWrite = { memberId:'', name:'寫入血壓' };
+let hkWrite = { memberId:'', name:'寫入血壓', sent:[] };
+const HK_BACKFILL_NAME = '補寫血壓歷史';
 async function loadHkWrite(){ try { const v = await idbGet('hkwrite'); if (v) hkWrite = Object.assign(hkWrite, v); } catch(e){} }
 async function saveHkWrite(){ await idbSet('hkwrite', hkWrite); }
 function pad2(n){ return String(n).padStart(2,'0'); }
@@ -337,7 +338,28 @@ function runHkShortcut(r){
   const when = `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   const text = [r.sbp, r.dbp, r.pulse!=null?r.pulse:'', when].join(',');
   const url = 'shortcuts://run-shortcut?name='+encodeURIComponent(hkWrite.name||'寫入血壓')+'&input=text&text='+encodeURIComponent(text);
+  hkMarkSent([r.id]);
   setTimeout(()=>{ location.href = url; }, 300);
+}
+function hkMarkSent(ids){
+  const set = new Set(hkWrite.sent||[]); ids.forEach(i=>set.add(i));
+  hkWrite.sent = [...set]; saveHkWrite();
+}
+function hkFmt(ts){ const d = new Date(ts); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+function hkPending(){
+  if (!hkWrite.memberId) return [];
+  const sent = new Set(hkWrite.sent||[]);
+  return activeRecords().filter(r=>r.memberId===hkWrite.memberId && r.src!=='health' && !sent.has(r.id)).sort((a,b)=>a.ts-b.ts);
+}
+function hkBackfill(){
+  if (!hkWrite.memberId){ alert('請先在「這支手機是誰的」選擇成員'); return; }
+  const recs = hkPending();
+  if (!recs.length){ alert('沒有需要補寫的歷史記錄'); return; }
+  if (!confirm(`要把 ${recs.length} 筆歷史血壓寫進「健康」嗎?\n(${hkFmt(recs[0].ts)} ~ ${hkFmt(recs[recs.length-1].ts)})`)) return;
+  const text = recs.map(r=>[r.sbp, r.dbp, hkFmt(r.ts)].join(',')).join('\n');
+  hkMarkSent(recs.map(r=>r.id));
+  render();
+  setTimeout(()=>{ location.href = 'shortcuts://run-shortcut?name='+encodeURIComponent(HK_BACKFILL_NAME)+'&input=text&text='+encodeURIComponent(text); }, 300);
 }
 function mergeArr(localArr, remoteArr){
   const map = new Map();
@@ -1074,6 +1096,9 @@ function renderSettings(){
     <div class="section-label">捷徑名稱</div>
     <input class="time-input" id="hkWriteName" value="${escapeHtml(hkWrite.name||'')}" placeholder="寫入血壓" style="margin-bottom:8px">
     <div class="hint">捷徑會收到「收縮壓,舒張壓,脈搏,日期時間」,例如 <b>120,80,72,2026-12-04 08:30</b></div>
+    ${hkWrite.memberId ? `<div class="section-label" style="margin-top:12px">補寫歷史記錄</div>
+    <div class="hint" style="margin-bottom:8px">還沒寫進「健康」的記錄:<b>${hkPending().length}</b> 筆。按下後執行捷徑「${HK_BACKFILL_NAME}」,一次全部寫入(每行一筆:收縮壓,舒張壓,日期時間)。</div>
+    <div class="io-row"><button data-act="hk-backfill" ${hkPending().length?'':'disabled'}>補寫歷史到健康</button><button data-act="hk-reset-sent" ${(hkWrite.sent||[]).length?'':'disabled'}>重設補寫標記</button></div>` : ''}
   </div>
   <div class="card">
     <h2>☁️ 家人同步</h2>
@@ -1156,6 +1181,8 @@ function bindTabEvents(){
     else if (act==='del-member'){ delMember(t.dataset.id); }
     else if (act==='export-json'){ exportJson(); }
     else if (act==='import-json'){ importJson(); }
+    else if (act==='hk-backfill'){ hkBackfill(); }
+    else if (act==='hk-reset-sent'){ if (confirm('重設後,所有記錄都會被當成「還沒寫進健康」。\n只有在捷徑執行失敗、健康裡沒有資料時才需要重設,否則會重複寫入。確定嗎?')){ hkWrite.sent = []; await saveHkWrite(); render(); } }
     else if (act==='copy-hk-url'){
       const v = document.getElementById('hkUrl').value;
       try { await navigator.clipboard.writeText(v); alert('已複製'); }
@@ -1205,7 +1232,7 @@ function bindTabEvents(){
   const hkInt = document.getElementById('hkInt');
   if (hkInt) hkInt.onchange = async ()=>{ const m2 = memberById(ui.hkMember); if (m2 && health[m2.id]){ health[m2.id].interval = parseInt(hkInt.value,10); await idbSet('health', health); scheduleSync(); render(); } };
   const hwM = document.getElementById('hkWriteMember');
-  if (hwM) hwM.onchange = async ()=>{ hkWrite.memberId = hwM.value; await saveHkWrite(); };
+  if (hwM) hwM.onchange = async ()=>{ hkWrite.memberId = hwM.value; await saveHkWrite(); render(); };
   const hwN = document.getElementById('hkWriteName');
   if (hwN) hwN.onchange = async ()=>{ hkWrite.name = hwN.value.trim() || '寫入血壓'; await saveHkWrite(); };
   const note = document.getElementById('noteInput');
