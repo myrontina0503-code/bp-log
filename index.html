@@ -326,6 +326,19 @@ function saveState(){
 /* ---------- Family sync (Firebase Realtime Database, shared JSON blob) ---------- */
 async function loadSyncCfg(){ syncCfg = (await idbGet('sync')) || null; }
 async function saveSyncCfg(){ await idbSet('sync', syncCfg); }
+
+/* ---------- 寫入 Apple 健康(透過 iPhone 捷徑,每台手機各自設定,不跨裝置同步) ---------- */
+let hkWrite = { memberId:'', name:'寫入血壓' };
+async function loadHkWrite(){ try { const v = await idbGet('hkwrite'); if (v) hkWrite = Object.assign(hkWrite, v); } catch(e){} }
+async function saveHkWrite(){ await idbSet('hkwrite', hkWrite); }
+function pad2(n){ return String(n).padStart(2,'0'); }
+function runHkShortcut(r){
+  const d = new Date(r.ts);
+  const when = `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const text = [r.sbp, r.dbp, r.pulse!=null?r.pulse:'', when].join(',');
+  const url = 'shortcuts://run-shortcut?name='+encodeURIComponent(hkWrite.name||'寫入血壓')+'&input=text&text='+encodeURIComponent(text);
+  setTimeout(()=>{ location.href = url; }, 300);
+}
 function mergeArr(localArr, remoteArr){
   const map = new Map();
   (localArr||[]).forEach(x=>map.set(x.id, x));
@@ -410,6 +423,8 @@ function importInbox(inbox){
     if (!m){ res.unmatched++; return; }
     const id = 'hk_'+m.id+'_'+g.d;
     if (state.records.some(r=>r.id===id)){ res.skipped++; return; }
+    // 這筆是本 App 先前寫進健康的(同成員、同數值、時間差 2 分鐘內)就不重複收
+    if (state.records.some(r=>!r.deleted && r.memberId===m.id && r.sbp===g.sbp && r.dbp===g.dbp && Math.abs(r.ts-g.ts)<=120000)){ res.skipped++; return; }
     if (g.pulse==null){
       const near = pulses.filter(p=>p.who===g.who && Math.abs(p.ts-g.ts)<=180000).sort((a,b)=>Math.abs(a.ts-g.ts)-Math.abs(b.ts-g.ts))[0];
       if (near) g.pulse = near.pulse;
@@ -1049,6 +1064,18 @@ function renderSettings(){
     ` : `<div class="hint" style="margin-top:8px">已達 3 位上限,如需更換請先刪除</div>`}
   </div>
   <div class="card">
+    <h2>🍎 儲存後寫入 Apple 健康</h2>
+    <div class="hint" style="margin-bottom:10px">按「儲存記錄」後自動執行 iPhone 捷徑,把這筆血壓和脈搏寫進「健康」App。每支手機各自設定,只寫這支手機主人的記錄。</div>
+    <div class="section-label">這支手機是誰的</div>
+    <select class="time-input" id="hkWriteMember" style="margin-bottom:8px">
+      <option value="">不寫入(關閉)</option>
+      ${activeMembers().map(m=>`<option value="${m.id}" ${hkWrite.memberId===m.id?'selected':''}>${escapeHtml(m.name)}</option>`).join('')}
+    </select>
+    <div class="section-label">捷徑名稱</div>
+    <input class="time-input" id="hkWriteName" value="${escapeHtml(hkWrite.name||'')}" placeholder="寫入血壓" style="margin-bottom:8px">
+    <div class="hint">捷徑會收到「收縮壓,舒張壓,脈搏,日期時間」,例如 <b>120,80,72,2026-12-04 08:30</b></div>
+  </div>
+  <div class="card">
     <h2>☁️ 家人同步</h2>
     <div class="hint" style="margin-bottom:10px">貼上同步金鑰後,多台裝置(家人各自的手機)可共用同一份記錄。金鑰等同密碼,請勿公開分享;不填就只存在這台裝置上。</div>
     <input class="time-input" id="syncKeyInput" placeholder="貼上同步金鑰(資料庫網址)" value="${escapeHtml(syncCfg?.dbUrl||'')}" style="margin-bottom:8px">
@@ -1177,6 +1204,10 @@ function bindTabEvents(){
   }
   const hkInt = document.getElementById('hkInt');
   if (hkInt) hkInt.onchange = async ()=>{ const m2 = memberById(ui.hkMember); if (m2 && health[m2.id]){ health[m2.id].interval = parseInt(hkInt.value,10); await idbSet('health', health); scheduleSync(); render(); } };
+  const hwM = document.getElementById('hkWriteMember');
+  if (hwM) hwM.onchange = async ()=>{ hkWrite.memberId = hwM.value; await saveHkWrite(); };
+  const hwN = document.getElementById('hkWriteName');
+  if (hwN) hwN.onchange = async ()=>{ hkWrite.name = hwN.value.trim() || '寫入血壓'; await saveHkWrite(); };
   const note = document.getElementById('noteInput');
   if (note) note.oninput = ()=>{ ui.entry.note = note.value; };
   const tsInput = document.getElementById('tsInput');
@@ -1212,12 +1243,14 @@ async function saveEntry(){
   }
   if (e.sbp <= e.dbp && !confirm('收縮壓('+e.sbp+')應高於舒張壓('+e.dbp+'),確定要儲存嗎?')) return;
   const timeTag = (e.timeTag==='其他' && e.customTag.trim()) ? e.customTag.trim() : e.timeTag;
-  state.records.push({
+  const rec = {
     id: uid(), memberId: e.memberId, timeTag,
     sbp: e.sbp, dbp: e.dbp, pulse: e.pulse, note: e.note.trim(),
     photo: e.photo, ts: e.ts, up: Date.now(), deleted: false
-  });
+  };
+  state.records.push(rec);
   await saveState();
+  if (hkWrite.memberId && hkWrite.memberId===rec.memberId) runHkShortcut(rec);
   resetEntry();
   ui.tab = 'history';
   render();
@@ -2009,6 +2042,7 @@ setTimeout(()=>checkUpdate(false), 3000);
 /* ---------- Boot ---------- */
 loadState().then(async ()=>{
   try { health = (await idbGet('health')) || {}; } catch(e){ health = {}; }
+  await loadHkWrite();
   render();
   await loadSyncCfg();
   if (syncCfg && syncCfg.dbUrl){
